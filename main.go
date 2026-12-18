@@ -1,98 +1,146 @@
 package main
 
 import (
+	_ "embed"
 	"encoding/json"
 	"fmt"
-	"html/template"
-	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"runtime"
+	"sync"
 	"time"
 )
 
+//go:embed index.html
+var htmlPage string
+
 type SystemStatus struct {
-	Timestamp     string `json:"timestamp"`
-	OS            string `json:"os"`
-	Architecture  string `json:"architecture"`
-	NumCPU        int    `json:"num_cpu"`
-	NumGoroutines int    `json:"active_goroutines"`
-	AllocMemory   MB     `json:"allocated_memory_mb"`
-	Status        string `json:"status"`
+	Status      string  `json:"status"`
+	OS          string  `json:"os"`
+	Arch        string  `json:"arch"`
+	CPUCores    int     `json:"cpu_cores"`
+	Goroutines  int     `json:"goroutines"`
+	MemoryAlloc float64 `json:"memory_alloc_mb"`
+	SysMemory   float64 `json:"sys_memory_mb"`
+	UptimeSec   int64   `json:"uptime_sec"`
+	StressLevel string  `json:"stress_level"`
 }
 
-type MB float64
+var (
+	startTime    = time.Now()
+	stressActive bool
+	mu           sync.Mutex
+)
 
-const htmlPage = `
-<!DOCTYPE html>
-<html lang="ru">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Log-Pulse Панель</title>
-    <style>
-        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #0f172a; color: #f8fafc; margin: 0; padding: 40px; display: flex; justify-content: center; }
-        .card { background-color: #1e293b; border-radius: 16px; padding: 30px; width: 450px; box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.3); border: 1px solid #334155; }
-        h1 { margin-top: 0; font-size: 24px; color: #38bdf8; border-bottom: 2px solid #334155; padding-bottom: 15px; display: flex; justify-content: space-between; align-items: center; }
-        .status-badge { font-size: 14px; background-color: #10b981; color: white; padding: 4px 12px; border-radius: 9999px; animation: pulse 2s infinite; }
-        .metric { display: flex; justify-content: space-between; margin: 18px 0; font-size: 16px; }
-        .label { color: #94a3b8; }
-        .value { font-weight: 600; color: #e2e8f0; }
-        @keyframes pulse { 0% { opacity: 0.6; } 50% { opacity: 1; } 100% { opacity: 0.6; } }
-    </style>
-</head>
-<body>
-    <div class="card">
-        <h1>Log-Pulse <span class="status-badge">{{.Status}}</span></h1>
-        <div class="metric"><span class="label">Операционная система:</span><span class="value">{{.OS}} ({{.Architecture}})</span></div>
-        <div class="metric"><span class="label">Доступно ядер CPU:</span><span class="value">{{.NumCPU}}</span></div>
-        <div class="metric"><span class="label">Активные горутины:</span><span class="value">{{.NumGoroutines}}</span></div>
-        <div class="metric"><span class="label">Выделено памяти:</span><span class="value">{{printf "%.2f" .AllocMemory}} MB</span></div>
-        <div class="metric"><span class="label">Время обновления:</span><span class="value">{{.Timestamp}}</span></div>
-    </div>
-</body>
-</html>
-`
-
-func getStatus() SystemStatus {
+func statusHandler(w http.ResponseWriter, r *http.Request) {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
-	return SystemStatus{
-		Timestamp:     time.Now().Format("15:04:05"),
-		OS:            runtime.GOOS,
-		Architecture:  runtime.GOARCH,
-		NumCPU:        runtime.NumCPU(),
-		NumGoroutines: runtime.NumGoroutine(),
-		AllocMemory:   MB(m.Alloc) / 1024 / 1024,
-		Status:        "ONLINE",
+
+	mu.Lock()
+	stress := "Нормальная"
+	if stressActive {
+		stress = "ВЫСОКАЯ (Стресс-тест)"
 	}
-}
+	mu.Unlock()
 
-func apiHandler(w http.ResponseWriter, r *http.Request) {
+	status := SystemStatus{
+		Status:      "Online",
+		OS:          runtime.GOOS,
+		Arch:        runtime.GOARCH,
+		CPUCores:    runtime.NumCPU(),
+		Goroutines:  runtime.NumGoroutine(),
+		MemoryAlloc: float64(m.Alloc) / 1024 / 1024,
+		SysMemory:   float64(m.Sys) / 1024 / 1024,
+		UptimeSec:   int64(time.Since(startTime).Seconds()),
+		StressLevel: stress,
+	}
+
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(getStatus())
+	json.NewEncoder(w).Encode(status)
 }
 
-func uiHandler(w http.ResponseWriter, r *http.Request) {
-	tmpl, err := template.New("ui").Parse(htmlPage)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+func stressHandler(w http.ResponseWriter, r *http.Request) {
+	mu.Lock()
+	if stressActive {
+		mu.Unlock()
 		return
 	}
-	tmpl.Execute(w, getStatus())
+	stressActive = true
+	mu.Unlock()
+
+	go func() {
+		dummy := make([][]byte, 0)
+		for i := 0; i < 25; i++ {
+			dummy = append(dummy, make([]byte, 1024*1024))
+			go func() { time.Sleep(5 * time.Second) }()
+			time.Sleep(150 * time.Millisecond)
+		}
+		time.Sleep(1500 * time.Millisecond)
+		dummy = nil
+		runtime.GC()
+
+		mu.Lock()
+		stressActive = false
+		mu.Unlock()
+	}()
+
+	w.WriteHeader(http.StatusOK)
+	fmt.Fprint(w, "OK")
+}
+
+// Сохранение обращений из формы в файл tickets.txt
+func supportHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		return
+	}
+	var req struct {
+		Email   string `json:"email"`
+		Message string `json:"message"`
+	}
+	json.NewDecoder(r.Body).Decode(&req)
+
+	f, err := os.OpenFile("tickets.txt", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err == nil {
+		defer f.Close()
+		entry := fmt.Sprintf("[%s] От: %s | Сообщение: %s\n", time.Now().Format("02.01.2006 15:04:05"), req.Email, req.Message)
+		f.WriteString(entry)
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+func homeHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	fmt.Fprint(w, htmlPage)
+}
+
+func openBrowser(url string) {
+	switch runtime.GOOS {
+	case "windows":
+		exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
+	case "darwin":
+		exec.Command("open", url).Start()
+	case "linux":
+		exec.Command("xdg-open", url).Start()
+	}
 }
 
 func main() {
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "8080"
-	}
+	http.HandleFunc("/", homeHandler)
+	http.HandleFunc("/api/v1/status", statusHandler)
+	http.HandleFunc("/api/v1/stress", stressHandler)
+	http.HandleFunc("/api/v1/support", supportHandler)
 
-	http.HandleFunc("/", uiHandler)
-	http.HandleFunc("/api/v1/status", apiHandler)
+	port := ":8080"
+	url := "http://localhost" + port
+	fmt.Println("Log-Pulse запущен! Открываю приложение:", url)
 
-	fmt.Printf("Server started on port %s\n", port)
-	if err := http.ListenAndServe(":"+port, nil); err != nil {
-		log.Fatalf("Error starting server: %v", err)
+	go func() {
+		time.Sleep(500 * time.Millisecond)
+		openBrowser(url)
+	}()
+
+	if err := http.ListenAndServe(port, nil); err != nil {
+		fmt.Println("Ошибка запуска:", err)
 	}
 }

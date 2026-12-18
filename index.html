@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Log-Pulse — Мониторинг серверов</title>
+    <style>
+        :root { --bg: #0b1120; --card: #1e293b; --text: #f8fafc; --muted: #94a3b8; --accent: #38bdf8; --green: #22c55e; --red: #ef4444; }
+        body { font-family: 'Segoe UI', system-ui, sans-serif; background: var(--bg); color: var(--text); margin: 0; line-height: 1.5; }
+        header { background: var(--card); padding: 1rem 2rem; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #334155; }
+        .logo { font-size: 1.5rem; font-weight: bold; color: var(--accent); }
+        nav button { background: none; border: none; color: var(--muted); font-size: 1rem; margin-left: 1.2rem; cursor: pointer; padding: 0.5rem 0; font-weight: 500; }
+        nav button.active, nav button:hover { color: var(--text); border-bottom: 2px solid var(--accent); }
+        .container { max-width: 1050px; margin: 2rem auto; padding: 0 1.5rem; }
+        .tab-content { display: none; }
+        .tab-content.active { display: block; }
+        .top-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; }
+        .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; margin-bottom: 1.5rem; }
+        .card { background: var(--card); padding: 1.5rem; border-radius: 12px; border: 1px solid #334155; margin-bottom: 1rem; }
+        .card h3 { margin: 0 0 0.5rem 0; font-size: 0.85rem; color: var(--muted); text-transform: uppercase; }
+        .card .value { font-size: 1.6rem; font-weight: bold; color: var(--accent); }
+        .badge { padding: 0.3rem 0.85rem; background: rgba(34, 197, 94, 0.15); color: var(--green); border-radius: 999px; font-weight: bold; }
+        .badge.warn { background: rgba(239, 68, 68, 0.2); color: var(--red); }
+        .btn { background: var(--accent); color: #0f172a; border: none; padding: 0.65rem 1.2rem; border-radius: 8px; font-weight: bold; cursor: pointer; }
+        .btn-danger { background: var(--red); color: white; }
+        .btn-outline { background: transparent; border: 1px solid #475569; color: var(--text); }
+        canvas { width: 100%; height: 160px; background: #0f172a; border-radius: 8px; border: 1px solid #334155; margin-top: 0.5rem; }
+        .log-box { background: #020617; padding: 1rem; border-radius: 8px; font-family: monospace; color: #7dd3fc; height: 160px; overflow-y: auto; border: 1px solid #334155; margin-top: 0.5rem; }
+        .log-warn { color: #fca5a5; }
+        table { width: 100%; border-collapse: collapse; margin-top: 1rem; }
+        th, td { text-align: left; padding: 0.75rem; border-bottom: 1px solid #334155; }
+        details { background: #0f172a; padding: 0.85rem; border-radius: 8px; margin-bottom: 0.75rem; border: 1px solid #334155; cursor: pointer; }
+        summary { font-weight: bold; color: var(--accent); }
+        input, textarea { width: 100%; padding: 0.7rem; margin: 0.4rem 0 1rem; background: #0f172a; border: 1px solid #334155; color: white; border-radius: 6px; box-sizing: border-box; }
+    </style>
+</head>
+<body>
+    <header>
+        <div class="logo">⚡ Log-Pulse v2.0</div>
+        <nav>
+            <button class="active" onclick="openTab('home', this)">Главная (Мониторинг)</button>
+            <button onclick="openTab('api', this)">Аналитика и API</button>
+            <button onclick="openTab('about', this)">О нас</button>
+            <button onclick="openTab('support', this)">Поддержка</button>
+        </nav>
+    </header>
+
+    <div class="container">
+        <div id="home" class="tab-content active">
+            <div class="top-bar">
+                <h1 style="margin:0;">Панель мониторинга сервера</h1>
+                <div style="display:flex; gap:0.75rem; align-items:center;">
+                    <span class="badge" id="sys-status">● Подключение...</span>
+                    <button class="btn btn-danger" onclick="triggerStress()">🔥 Стресс-тест (5 сек)</button>
+                </div>
+            </div>
+            <div class="grid">
+                <div class="card"><h3>Платформа и ОС</h3><div class="value" id="os">-</div></div>
+                <div class="card"><h3>Логические ядра CPU</h3><div class="value" id="cores">-</div></div>
+                <div class="card"><h3>Выделенная RAM</h3><div class="value" id="ram">-</div></div>
+                <div class="card"><h3>Активные горутины</h3><div class="value" id="goroutines">-</div></div>
+                <div class="card"><h3>Нагрузка системы</h3><div class="value" id="stress-lvl" style="font-size:1.2rem;">Нормальная</div></div>
+                <div class="card"><h3>Время работы (Uptime)</h3><div class="value" id="uptime">-</div></div>
+            </div>
+            <div class="card">
+                <h3>График потребления оперативной памяти (МБ)</h3>
+                <canvas id="ramChart" width="1000" height="160"></canvas>
+            </div>
+            <div class="card">
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <h3 style="margin:0;">Журнал событий (Live-логи)</h3>
+                    <button class="btn btn-outline" onclick="downloadLogs()">💾 Скачать отчет (.txt)</button>
+                </div>
+                <div class="log-box" id="logs"></div>
+            </div>
+        </div>
+
+        <div id="api" class="tab-content">
+            <h1>Техническая аналитика и REST API</h1>
+            <div class="card">
+                <h3>Спецификация микросервиса</h3>
+                <table>
+                    <tr><th>Эндпоинт</th><th>Метод</th><th>Описание</th></tr>
+                    <tr><td><code>/api/v1/status</code></td><td>GET</td><td>Возвращает метрики сервера в формате JSON</td></tr>
+                    <tr><td><code>/api/v1/stress</code></td><td>POST</td><td>Запускает симуляцию нагрузки на 5 секунд</td></tr>
+                </table>
+            </div>
+            <div class="card">
+                <h3>Проверка живого JSON-ответа</h3>
+                <button class="btn" onclick="testApi()">▶ Выполнить запрос к API</button>
+                <pre id="api-output" style="background:#020617; padding:1rem; border-radius:8px; color:#a5f3fc; overflow-x:auto;">Нажмите кнопку выше...</pre>
+            </div>
+        </div>
+
+        <div id="about" class="tab-content">
+            <h1>О проекте Log-Pulse</h1>
+            <div class="card">
+                <p><strong>Log-Pulse</strong> — распределенная система мониторинга логов и здоровья серверов на языке <strong>Go (Golang)</strong>.</p>
+                <ul>
+                    <li><strong>Zero Dependencies:</strong> Написан на стандартной библиотеке Go без сторонних пакетов.</li>
+                    <li><strong>Автономность:</strong> Веб-интерфейс вшит прямо в исполняемый файл через пакет <code>embed</code>.</li>
+                    <li><strong>Интеграция:</strong> Стандартный JSON API для подключения к Prometheus и Grafana.</li>
+                </ul>
+                <p>GitHub: <a href="https://github.com" target="_blank" style="color:var(--accent);">https://github.com</a></p>
+            </div>
+        </div>
+
+        <div id="support" class="tab-content">
+            <h1>Центр поддержки и FAQ</h1>
+            <div class="card">
+                <details><summary>Как запустить на другом компьютере?</summary><p>Просто скачайте <code>log-pulse.exe</code> из раздела Releases и запустите двойным кликом. Устанавливать Go не нужно.</p></details>
+                <details><summary>Почему нельзя закрывать черное окно консоли?</summary><p>В нём работает сам веб-сервер. При закрытии окна сайт остановится.</p></details>
+                <details><summary>Что делает кнопка «Стресс-тест»?</summary><p>Временно создает 25 горутин и выделяет память, чтобы показать реакцию графика на скачки нагрузки.</p></details>
+            </div>
+            <div class="card">
+                <h3>Обратная связь</h3>
+                <form onsubmit="sendTicket(event)">
+                    <label>Ваш Email</label>
+                    <input type="email" required placeholder="student@example.com">
+                    <label>Сообщение</label>
+                    <textarea rows="3" required placeholder="Опишите ваш вопрос..."></textarea>
+                    <button type="submit" class="btn">Отправить</button>
+                </form>
+                <p id="ticket-msg" style="color:var(--green); display:none;">✓ Обращение успешно отправлено!</p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let historyData = [];
+        let rawLogs = [];
+
+        function openTab(tabId, btn) {
+            document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
+            document.querySelectorAll('nav button').forEach(el => el.classList.remove('active'));
+            document.getElementById(tabId).classList.add('active');
+            btn.classList.add('active');
+        }
+
+        function addLog(msg, isWarn = false) {
+            const box = document.getElementById('logs');
+            const line = `[${new Date().toLocaleTimeString()}] ${msg}`;
+            rawLogs.push(line);
+            const div = document.createElement('div');
+            if (isWarn) div.className = 'log-warn';
+            div.innerText = line;
+            box.appendChild(div);
+            box.scrollTop = box.scrollHeight;
+        }
+
+                function drawChart() {
+            const canvas = document.getElementById('ramChart');
+            const ctx = canvas.getContext('2d');
+            const w = canvas.width, h = canvas.height;
+            ctx.clearRect(0, 0, w, h);
+
+            const maxVal = Math.max(...historyData, 5) * 1.2;
+
+            // Рисуем координатную сетку (клеточки) и подписи МБ
+            ctx.strokeStyle = '#1e293b';
+            ctx.fillStyle = '#94a3b8';
+            ctx.font = '12px sans-serif';
+            ctx.lineWidth = 1;
+
+            for (let i = 0; i <= 4; i++) {
+                const y = (h / 4) * i;
+                ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+                const valLabel = ((maxVal / 4) * (4 - i)).toFixed(1) + ' МБ';
+                ctx.fillText(valLabel, 8, y === 0 ? 14 : y - 4);
+            }
+            for (let j = 0; j <= 10; j++) {
+                const x = (w / 10) * j;
+                ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+            }
+
+            if (historyData.length < 2) return;
+
+            // Рисуем линию графика и точки измерений
+            ctx.strokeStyle = '#38bdf8';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            historyData.forEach((val, idx) => {
+                const x = (idx / 29) * w;
+                const y = h - (val / maxVal) * (h - 20) - 10;
+                if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+            });
+            ctx.stroke();
+
+            // Точки на каждом замере
+            ctx.fillStyle = '#f8fafc';
+            historyData.forEach((val, idx) => {
+                const x = (idx / 29) * w;
+                const y = h - (val / maxVal) * (h - 20) - 10;
+                ctx.beginPath(); ctx.arc(x, y, 3, 0, Math.PI * 2); ctx.fill();
+            });
+        }
+
+
+        async function fetchMetrics() {
+            try {
+                const res = await fetch('/api/v1/status');
+                const data = await res.json();
+                const badge = document.getElementById('sys-status');
+                badge.innerText = '● ' + data.status;
+                document.getElementById('os').innerText = data.os.toUpperCase() + ' (' + data.arch + ')';
+                document.getElementById('cores').innerText = data.cpu_cores;
+                document.getElementById('ram').innerText = data.memory_alloc_mb.toFixed(2) + ' МБ';
+                document.getElementById('goroutines').innerText = data.goroutines;
+                document.getElementById('uptime').innerText = data.uptime_sec + ' сек';
+
+                const stressEl = document.getElementById('stress-lvl');
+                stressEl.innerText = data.stress_level;
+                if (data.stress_level.includes('ВЫСОКАЯ')) {
+                    stressEl.style.color = '#ef4444';
+                    badge.classList.add('warn');
+                    addLog(`ТРЕВОГА: Скачок нагрузки! RAM=${data.memory_alloc_mb.toFixed(2)} МБ`, true);
+                } else {
+                    stressEl.style.color = '#22c55e';
+                    badge.classList.remove('warn');
+                    addLog(`OK: RAM=${data.memory_alloc_mb.toFixed(2)} МБ | Горутины=${data.goroutines}`);
+                }
+                historyData.push(data.memory_alloc_mb);
+                if (historyData.length > 30) historyData.shift();
+                drawChart();
+            } catch (e) {
+                document.getElementById('sys-status').innerText = '● Сервер остановлен';
+            }
+        }
+
+        async function triggerStress() {
+            addLog('Запуск стресс-теста на 5 секунд...', true);
+            await fetch('/api/v1/stress', { method: 'POST' });
+        }
+
+        async function testApi() {
+            const res = await fetch('/api/v1/status');
+            const data = await res.json();
+            document.getElementById('api-output').innerText = JSON.stringify(data, null, 4);
+        }
+
+        function downloadLogs() {
+            const blob = new Blob([rawLogs.join('\n')], { type: 'text/plain;charset=utf-8' });
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = 'log-pulse-report.txt';
+            link.click();
+        }
+
+                async function sendTicket(e) {
+            e.preventDefault();
+            const email = e.target.querySelector('input').value;
+            const message = e.target.querySelector('textarea').value;
+            await fetch('/api/v1/support', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email, message })
+            });
+            const msgEl = document.getElementById('ticket-msg');
+            msgEl.innerText = '✓ Заявка сохранена на сервере в файл tickets.txt!';
+            msgEl.style.display = 'block';
+            e.target.reset();
+        }
+
+
+        setInterval(fetchMetrics, 1500);
+        fetchMetrics();
+    </script>
+</body>
+</html>
